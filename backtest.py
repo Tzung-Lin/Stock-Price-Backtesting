@@ -3,6 +3,8 @@
 規則:當日漲跌幅 (相對前一日收盤) <= -X% 就買進,>= +Y% 就賣出。
   買進金額 = 當下總資產 (現金 + 持股市值) 的 buy-pct%,現金不足則買到用完;持股中再跌會加碼。
   賣出股數 = 當下持股的 sell-pct%。
+選用 --trail N: 不看 Y,改為收盤價從進場後最高收盤價回落 N% 時全部賣出 (移動停損)。
+選用 --ma N: 收盤價高於 N 日均線 (含當日) 才買進 (趨勢條件)。
 每檔股票各自獨立、起始資金相同、可買零碎股數。期末未平倉部位以收盤價計值。
 
 用法: python backtest.py [--days 125] [--x 3 --y 3] [--buy-pct 100] [--sell-pct 100]
@@ -94,17 +96,24 @@ def load(code, days, refresh=False):
     return pd.read_csv(path, index_col="date", parse_dates=True)
 
 
-def window(df, days):
+def window(df, days, ma=0):
     """最近 days 個交易日,並附上每日漲跌幅 (第一天也用得到前一日收盤)。"""
-    return df.assign(chg=df["close"].pct_change() * 100).iloc[1:].tail(days)
+    df = df.assign(chg=df["close"].pct_change() * 100)
+    if ma:  # 先用較早的資料算好均線再截取期間
+        df["ma"] = df["close"].rolling(ma).mean()
+    return df.iloc[1:].tail(days)
 
 
-def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100):
+def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100, trail=None):
     """回傳 (每日權益 Series, 成交紀錄)。起始資金為 1。
 
+    df 有 ma 欄時套用趨勢條件;trail 有值時以移動停損取代漲 Y% 賣出。
     賣出紀錄的 ret 是相對平均成本的報酬,已含買賣手續費與證交稅。
     """
     cash, shares, cost, pending = 1.0, 0.0, 0.0, None  # cost: 目前持股的總成本
+    peak = 0.0  # 進場後最高收盤價
+    exit_pct = 100 if trail else sell_pct
+    trend = df["close"] > df["ma"] if "ma" in df else pd.Series(True, index=df.index)
     equity, fills = [], []
     eps = 1e-9
 
@@ -115,21 +124,24 @@ def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100):
             qty, ret = amount / (price * (1 + FEE)), None
             cash, shares, cost = cash - amount, shares + qty, cost + amount
         else:
-            qty = shares * sell_pct / 100
-            amount, sold_cost = qty * price * (1 - FEE - TAX), cost * sell_pct / 100
+            qty = shares * exit_pct / 100
+            amount, sold_cost = qty * price * (1 - FEE - TAX), cost * exit_pct / 100
             ret = amount / sold_cost - 1
             cash, shares, cost = cash + amount, shares - qty, cost - sold_cost
         fills.append({"date": date, "side": side, "price": price, "shares": qty,
                       "amount": amount, "ret": ret})
 
-    for date, o, c, chg in zip(df.index, df["open"], df["close"], df["chg"]):
+    for date, o, c, chg, up in zip(df.index, df["open"], df["close"], df["chg"], trend):
         if pending:
             execute(pending, date, o)
             pending = None
-        side = ("buy" if cash > eps and chg <= -x + eps
-                else "sell" if shares > eps and chg >= y - eps else None)
+        peak = max(peak, c) if shares > eps else 0.0
+        exit_now = c <= peak * (1 - trail / 100) + eps if trail else chg >= y - eps
+        side = ("sell" if shares > eps and exit_now
+                else "buy" if cash > eps and up and chg <= -x + eps else None)
         if side and fill == "close":
             execute(side, date, c)
+            peak = max(peak, c) if shares > eps else 0.0
         elif side:
             pending = side
         equity.append(cash + shares * c)
@@ -182,21 +194,27 @@ def main():
     p.add_argument("--days", type=day_count, default=125, help="回測交易日數 (預設 125,約半年)")
     p.add_argument("--buy-pct", type=percent, default=100, help="每次買進佔當下總資產的 %%")
     p.add_argument("--sell-pct", type=percent, default=100, help="每次賣出佔當下持股的 %%")
+    p.add_argument("--trail", type=percent, help="移動停損 %%,取代漲 Y%% 賣出")
+    p.add_argument("--ma", type=day_count, default=0, help="收盤價高於 N 日均線才買進")
     p.add_argument("--grid", type=float, nargs="+", default=[1, 2, 3, 4, 5, 6])
     p.add_argument("--refresh", action="store_true", help="重新下載股價")
     a = p.parse_args()
 
-    data = {c: window(load(c, a.days, a.refresh), a.days) for c in STOCKS}
-    args = (a.fill, a.buy_pct, a.sell_pct)
+    data = {c: window(load(c, a.days + a.ma, a.refresh), a.days, a.ma) for c in STOCKS}
+    args = (a.fill, a.buy_pct, a.sell_pct, a.trail)
+    ys = [a.y] if a.trail else a.grid  # 移動停損不使用 Y
     tag = f"{a.fill}_d{a.days}_b{a.buy_pct:g}_s{a.sell_pct:g}"
-    print(f"成交方式: {a.fill}, 每次買進 {a.buy_pct:g}%, 每次賣出 {a.sell_pct:g}%")
+    tag += (f"_t{a.trail:g}" if a.trail else "") + (f"_ma{a.ma}" if a.ma else "")
+    print(f"成交方式: {a.fill}, 每次買進 {a.buy_pct:g}%, "
+          + (f"移動停損 {a.trail:g}% 全部賣出 (不使用 Y)" if a.trail else f"每次賣出 {a.sell_pct:g}%")
+          + (f", 站上 {a.ma} 日均線才買" if a.ma else ""))
     for c, d in data.items():
         print(f"  {c} {STOCKS[c]}: {d.index[0].date()} ~ {d.index[-1].date()}, {len(d)} 日"
               + (f"  ** 資料不足 {a.days} 日" if len(d) < a.days else ""))
 
     rows = []
     for x in a.grid:
-        for y in a.grid:
+        for y in ys:
             for c, d in data.items():
                 eq, fl = simulate(d, x, y, *args)
                 sells = [f["ret"] for f in fl if f["side"] == "sell"]

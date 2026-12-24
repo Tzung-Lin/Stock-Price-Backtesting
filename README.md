@@ -10,6 +10,8 @@ Stock Price Backtesting
 python backtest.py --x 3 --y 3 --refresh          # 訊號當日收盤價成交
 python backtest.py --x 3 --y 3 --fill next_open   # 隔日開盤價成交
 python backtest.py --days 250 --buy-pct 30 --sell-pct 50   # 250 個交易日,分批買賣
+python backtest.py --trail 15 --ma 120            # 移動停損 15%,站上 120 日均線才買
+python compare.py                                 # 各策略與大盤比較 (125/750/1250 日)
 python -m unittest                                # 測試
 ```
 
@@ -19,6 +21,8 @@ python -m unittest                                # 測試
 | `--days` | 125 | 回測最近幾個交易日 |
 | `--buy-pct` | 100 | 每次買進佔當下總資產 (現金 + 持股市值) 的 %,現金不足則買到用完 |
 | `--sell-pct` | 100 | 每次賣出佔當下持股的 % |
+| `--trail` | 無 | 移動停損:從進場後最高收盤價回落 N% 就全部賣出,取代「漲 Y% 賣」 |
+| `--ma` | 無 | 趨勢條件:收盤價高於 N 日均線才買進 |
 | `--fill` | close | `close` 當日收盤成交、`next_open` 隔日開盤成交 |
 | `--grid` | 1 2 3 4 5 6 | 掃描 X、Y 時使用的數值 |
 | `--refresh` | | 重新下載股價 (否則使用 `data/` 快取) |

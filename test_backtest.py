@@ -63,6 +63,24 @@ class T(unittest.TestCase):
         for clock, n in (("13:20", 2), ("14:30", 3)):
             self.assertEqual(len(drop_unfinished(df, pd.Timestamp(f"2026-01-03 {clock}", tz="Asia/Taipei"))), n)
 
+    def test_trailing_stop(self):
+        # 97 買進,漲到 120 不賣,從高點回落 10% (108) 以下才全部賣出
+        _, fl = simulate(frame([100, 97, 110, 120, 109, 107]), 3, 3, sell_pct=50, trail=10)
+        self.assertEqual([(f["side"], f["price"]) for f in fl], [("buy", 97), ("sell", 107)])
+        self.assertAlmostEqual(fl[1]["shares"], fl[0]["shares"])
+
+    def test_trailing_peak_resets_after_exit(self):
+        _, fl = simulate(frame([200, 190, 160, 150, 149]), 5, 3, trail=10)
+        # 160 停損;150 再買進後,高點要重新起算
+        self.assertEqual([(f["side"], f["price"]) for f in fl],
+                         [("buy", 190), ("sell", 160), ("buy", 150)])
+
+    def test_trend_filter(self):
+        up = window(frame([100, 110, 130, 125]).drop(columns="chg"), 2, ma=3)
+        down = window(frame([130, 120, 110, 105]).drop(columns="chg"), 2, ma=3)
+        self.assertEqual(len(simulate(up, 3, 3)[1]), 1)
+        self.assertEqual(simulate(down, 3, 3)[1], [])
+
     def test_drawdown(self):
         self.assertAlmostEqual(max_drawdown(pd.Series([1.0, 2.0, 1.0, 3.0])), -0.5)
 
