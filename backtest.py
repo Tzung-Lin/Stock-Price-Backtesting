@@ -37,26 +37,27 @@ def get_json(url):
         return json.load(r)
 
 
-def fetch(code, days):
+def fetch(code, days, keep_no_volume=False):
     """Yahoo 日線;open/close 為還原股利後價格,raw_close 為未還原收盤價。"""
-    symbol = urllib.parse.quote(code if code.startswith("^") else f"{code}.TW")
+    symbol = urllib.parse.quote(f"{code}.TW" if code.isdigit() else code)  # 純數字視為臺股
     end = int(time.time())
     start = end - int(days * 1.6 + 30) * 86400  # 一年約 245 個交易日,多抓一些備用
     res = get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
                    f"?period1={start}&period2={end}&interval=1d&events=div,split")["chart"]["result"][0]
+    tz = res["meta"]["exchangeTimezoneName"]
     q = res["indicators"]["quote"][0]
     df = pd.DataFrame({"open": q["open"], "raw_close": q["close"],
                        "close": res["indicators"]["adjclose"][0]["adjclose"]})
     # Yahoo 會在休市日補上成交量為 0 的假資料 (如 2026-10-23),須剔除
     # 指數與 0050 偶有成交量漏值,改在 benchmark() 對齊個股交易日
-    if code not in (TAIEX, ETF):
+    if code not in (TAIEX, ETF) and not keep_no_volume:
         df = df[pd.Series(q["volume"]).fillna(0) > 0].copy()
     df["open"] *= df["close"] / df["raw_close"]
     ts = pd.to_datetime(res["timestamp"], unit="s", utc=True)[df.index]
-    df.index = pd.DatetimeIndex(ts.tz_convert("Asia/Taipei").date, name="date")
+    df.index = pd.DatetimeIndex(ts.tz_convert(tz).date, name="date")
     if code == ETF:
         fill_from_twse(df, code)
-    df = drop_unfinished(df.dropna(), pd.Timestamp.now(tz="Asia/Taipei"))
+    df = drop_unfinished(df.dropna(), pd.Timestamp.now(tz=tz))
     return df[~df.index.duplicated(keep="last")]
 
 
@@ -78,12 +79,13 @@ def fill_from_twse(df, code):
 
 
 def drop_unfinished(df, now):
-    """14:30 前當日價格可能仍是盤中價 (13:30 收盤),不納入。"""
+    """當日價格可能仍是盤中價,不納入;臺股 14:30 後 (13:30 收盤) 才納入。"""
     today = now.tz_localize(None).normalize()
-    return df[df.index < today] if now.hour * 60 + now.minute < 14 * 60 + 30 else df
+    final = str(now.tz) == "Asia/Taipei" and now.hour * 60 + now.minute >= 14 * 60 + 30
+    return df if final else df[df.index < today]
 
 
-def load(code, days, refresh=False):
+def load(code, days, refresh=False, keep_no_volume=False):
     """讀取快取;沒有快取或天數不夠時重新下載。"""
     path = DATA / f"{code}.csv"
     if not refresh and path.exists():
@@ -91,7 +93,7 @@ def load(code, days, refresh=False):
         if len(df) > days:
             return df
     DATA.mkdir(exist_ok=True)
-    fetch(code, days).to_csv(path)
+    fetch(code, days, keep_no_volume).to_csv(path)
     time.sleep(0.5)
     return pd.read_csv(path, index_col="date", parse_dates=True)
 
@@ -104,7 +106,8 @@ def window(df, days, ma=0):
     return df.iloc[1:].tail(days)
 
 
-def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100, trail=None):
+def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100, trail=None,
+             fee=FEE, tax=TAX):
     """回傳 (每日權益 Series, 成交紀錄)。起始資金為 1。
 
     df 有 ma 欄時套用趨勢條件;trail 有值時以移動停損取代漲 Y% 賣出。
@@ -121,11 +124,11 @@ def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100, trail=None):
         nonlocal cash, shares, cost
         if side == "buy":
             amount = min((cash + shares * price) * buy_pct / 100, cash)
-            qty, ret = amount / (price * (1 + FEE)), None
+            qty, ret = amount / (price * (1 + fee)), None
             cash, shares, cost = cash - amount, shares + qty, cost + amount
         else:
             qty = shares * exit_pct / 100
-            amount, sold_cost = qty * price * (1 - FEE - TAX), cost * exit_pct / 100
+            amount, sold_cost = qty * price * (1 - fee - tax), cost * exit_pct / 100
             ret = amount / sold_cost - 1
             cash, shares, cost = cash + amount, shares - qty, cost - sold_cost
         fills.append({"date": date, "side": side, "price": price, "shares": qty,
@@ -148,9 +151,9 @@ def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100, trail=None):
     return pd.Series(equity, index=df.index), fills
 
 
-def buy_hold(df):
+def buy_hold(df, fee=FEE):
     """第一天收盤買進抱到最後,只計買進手續費 (與未平倉部位計法一致)。"""
-    return df["close"] / df["close"].iloc[0] / (1 + FEE)
+    return df["close"] / df["close"].iloc[0] / (1 + fee)
 
 
 def benchmark(df, dates, fee=0.0):
