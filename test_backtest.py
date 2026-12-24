@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from backtest import FEE, TAX, max_drawdown, simulate, window
+from backtest import FEE, TAX, average, benchmark, drop_unfinished, max_drawdown, simulate, window
 
 
 def frame(closes, opens=None):
@@ -49,6 +49,19 @@ class T(unittest.TestCase):
         w = window(frame([100, 97, 90, 99]).drop(columns="chg"), 2)
         self.assertEqual(len(w), 2)
         self.assertAlmostEqual(w["chg"].iloc[0], (90 / 97 - 1) * 100)
+
+    def test_benchmark_fills_missing_day(self):
+        df = frame([100, 110, 120])
+        self.assertEqual(benchmark(df.drop(df.index[1]), df.index).tolist(), [1, 1, 1.2])
+
+    def test_average(self):
+        eq = average([frame([1, 2])["close"], frame([1, 4])["close"]])
+        self.assertEqual(eq.tolist(), [1, 3])
+
+    def test_drop_unfinished_day(self):
+        df = frame([1, 2, 3])
+        for clock, n in (("13:20", 2), ("14:30", 3)):
+            self.assertEqual(len(drop_unfinished(df, pd.Timestamp(f"2026-01-03 {clock}", tz="Asia/Taipei"))), n)
 
     def test_drawdown(self):
         self.assertAlmostEqual(max_drawdown(pd.Series([1.0, 2.0, 1.0, 3.0])), -0.5)

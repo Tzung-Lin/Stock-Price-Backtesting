@@ -11,6 +11,7 @@
 import argparse
 import json
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -22,6 +23,7 @@ STOCKS = {
     "2382": "廣達", "3711": "日月光投控", "2303": "聯電", "2412": "中華電",
     "2881": "富邦金", "2882": "國泰金", "2891": "中信金", "2886": "兆豐金",
 }
+TAIEX, ETF = "^TWII", "0050"  # 大盤基準:加權指數 (不含股利)、元大台灣50 (含股利)
 FEE = 0.001425  # 手續費,買賣各收一次 (未計券商折扣)
 TAX = 0.003     # 證交稅,賣出時收
 DATA = Path(__file__).parent / "data"
@@ -35,20 +37,48 @@ def get_json(url):
 
 def fetch(code, days):
     """Yahoo 日線;open/close 為還原股利後價格,raw_close 為未還原收盤價。"""
+    symbol = urllib.parse.quote(code if code.startswith("^") else f"{code}.TW")
     end = int(time.time())
     start = end - int(days * 1.6 + 30) * 86400  # 一年約 245 個交易日,多抓一些備用
-    res = get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{code}.TW"
+    res = get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
                    f"?period1={start}&period2={end}&interval=1d&events=div,split")["chart"]["result"][0]
     q = res["indicators"]["quote"][0]
     df = pd.DataFrame({"open": q["open"], "raw_close": q["close"],
                        "close": res["indicators"]["adjclose"][0]["adjclose"]})
     # Yahoo 會在休市日補上成交量為 0 的假資料 (如 2026-10-23),須剔除
-    df = df[pd.Series(q["volume"]).fillna(0) > 0].copy()
+    # 指數與 0050 偶有成交量漏值,改在 benchmark() 對齊個股交易日
+    if code not in (TAIEX, ETF):
+        df = df[pd.Series(q["volume"]).fillna(0) > 0].copy()
     df["open"] *= df["close"] / df["raw_close"]
     ts = pd.to_datetime(res["timestamp"], unit="s", utc=True)[df.index]
     df.index = pd.DatetimeIndex(ts.tz_convert("Asia/Taipei").date, name="date")
-    df = df.dropna()
+    if code == ETF:
+        fill_from_twse(df, code)
+    df = drop_unfinished(df.dropna(), pd.Timestamp.now(tz="Asia/Taipei"))
     return df[~df.index.duplicated(keep="last")]
+
+
+def fill_from_twse(df, code):
+    """Yahoo 的 0050 偶有缺漏,以證交所收盤價補上 (還原係數沿用前一日)。"""
+    gaps = df.index[df["raw_close"].isna()]
+    factor = (df["close"] / df["raw_close"]).ffill()
+    for month in sorted({d.strftime("%Y%m01") for d in gaps}):
+        rows = get_json("https://www.twse.com.tw/exchangeReport/STOCK_DAY"
+                        f"?response=json&date={month}&stockNo={code}").get("data", [])
+        for row in rows:
+            y, m, d = map(int, row[0].split("/"))
+            date = pd.Timestamp(y + 1911, m, d)
+            if date in gaps and row[6] != "--":
+                price = float(row[6].replace(",", ""))
+                df.loc[date, ["open", "raw_close", "close"]] = (
+                    float(row[3].replace(",", "")) * factor[date], price, price * factor[date])
+        time.sleep(1)
+
+
+def drop_unfinished(df, now):
+    """14:30 前當日價格可能仍是盤中價 (13:30 收盤),不納入。"""
+    today = now.tz_localize(None).normalize()
+    return df[df.index < today] if now.hour * 60 + now.minute < 14 * 60 + 30 else df
 
 
 def load(code, days, refresh=False):
@@ -111,6 +141,19 @@ def buy_hold(df):
     return df["close"] / df["close"].iloc[0] / (1 + FEE)
 
 
+def benchmark(df, dates, fee=0.0):
+    """同期間買進持有的權益曲線,對齊個股交易日 (缺值沿用前一日)。"""
+    if dates[-1] not in df.index:
+        print(f"** 基準缺少期末 {dates[-1].date()} 的價格,改用前一日,比較會失真")
+    close = df["close"].reindex(df.index.union(dates)).ffill()[dates]
+    return close / close.iloc[0] / (1 + fee)
+
+
+def average(curves):
+    """各檔等額資金、不再平衡的組合權益曲線。"""
+    return pd.concat(curves, axis=1, sort=True).ffill().fillna(1.0).mean(axis=1)
+
+
 def max_drawdown(eq):
     peak = np.maximum.accumulate(np.r_[1.0, eq.to_numpy()])
     return (np.r_[1.0, eq.to_numpy()] / peak - 1).min()
@@ -166,15 +209,20 @@ def main():
     grid.to_csv(out / f"grid_{tag}.csv", index=False)
     bh = {c: buy_hold(d) for c, d in data.items()}
     bh_avg = np.mean([e.iloc[-1] - 1 for e in bh.values()])
+    dates = average(bh.values()).index
+    market = {"加權指數 (不含股利)": benchmark(load(TAIEX, a.days, a.refresh), dates),
+              "0050 (含股利)": benchmark(load(ETF, a.days, a.refresh), dates, FEE)}
     print(f"\n各檔平均報酬 % (列=X 跌幅, 欄=Y 漲幅);買進持有 = {bh_avg:.2%}")
     print((grid.pivot_table(index="X", columns="Y", values="ret") * 100).round(2).to_string())
     print("\n賣出總筆數")
     print(grid.pivot_table(index="X", columns="Y", values="sells", aggfunc="sum").to_string())
 
-    detail, trades = [], []
+    avg = grid.groupby(["X", "Y"])["ret"].mean()
+    detail, trades, curves = [], [], []
     for c, d in data.items():
         eq, fl = simulate(d, a.x, a.y, *args)
         sells = [f["ret"] for f in fl if f["side"] == "sell"]
+        curves.append(eq)
         trades += [{"code": c, **f} for f in fl]
         detail.append({"code": c, "name": STOCKS[c], "策略%": (eq.iloc[-1] - 1) * 100,
                        "持有%": (bh[c].iloc[-1] - 1) * 100, "策略MDD%": max_drawdown(eq) * 100,
@@ -183,6 +231,14 @@ def main():
                        "獲利筆數": sum(v > 0 for v in sells)})
     print(f"\n個股明細 X={a.x:g} Y={a.y:g}")
     print(pd.DataFrame(detail).round(2).to_string(index=False))
+    summary = {f"策略 X={a.x:g} Y={a.y:g}": average(curves),
+               f"同 {len(data)} 檔買進持有": average(bh.values()), **market}
+    print(f"\n與大盤比較 {dates[0].date()} ~ {dates[-1].date()}")
+    for name, eq in summary.items():
+        print(f"  報酬 {eq.iloc[-1] - 1:8.2%}  最大回撤 {max_drawdown(eq):8.2%}  {name}")
+    for name, eq in market.items():
+        print(f"  {len(avg)} 組 X/Y 中有 {(avg > eq.iloc[-1] - 1).sum()} 組贏過 {name}")
+    pd.DataFrame(summary).to_csv(out / f"equity_{tag}_x{a.x:g}_y{a.y:g}.csv", index_label="date")
     pd.DataFrame(trades).to_csv(out / f"trades_{tag}_x{a.x:g}_y{a.y:g}.csv", index=False)
 
 

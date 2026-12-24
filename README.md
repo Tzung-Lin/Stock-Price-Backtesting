@@ -24,4 +24,5 @@ python -m unittest                                # 測試
 | `--refresh` | | 重新下載股價 (否則使用 `data/` 快取) |
 
 - 股票清單與手續費 (0.1425%)、證交稅 (0.3%) 在 `backtest.py` 開頭設定。
+- 會與同期間的加權指數 (不含股利) 和 0050 (含股利) 買進持有比較;`results/equity_*.csv` 為每日權益曲線。
 - `results/grid_*.csv`: 各檔在每組 X/Y 的報酬;`results/trades_*.csv`: 指定 X/Y 的逐筆成交。檔名含參數。
