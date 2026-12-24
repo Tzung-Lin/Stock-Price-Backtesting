@@ -13,6 +13,7 @@ python backtest.py --days 250 --buy-pct 30 --sell-pct 50   # 250 個交易日,�
 python backtest.py --trail 15 --ma 120            # 移動停損 15%,站上 120 日均線才買
 python compare.py                                 # 各策略與大盤比較 (125/750/1250 日)
 python world.py                                   # 臺美日韓港中德印大型股比較
+python smallcap.py                                # 依 2023-11-17 當時市值分組,比較大型股與小型股
 python -m unittest                                # 測試
 ```
 
