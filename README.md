@@ -9,8 +9,19 @@ Stock Price Backtesting
 ```bash
 python backtest.py --x 3 --y 3 --refresh          # 訊號當日收盤價成交
 python backtest.py --x 3 --y 3 --fill next_open   # 隔日開盤價成交
+python backtest.py --days 250 --buy-pct 30 --sell-pct 50   # 250 個交易日,分批買賣
 python -m unittest                                # 測試
 ```
 
+| 參數 | 預設 | 說明 |
+|---|---|---|
+| `--x` / `--y` | 3 / 3 | 當日跌 X% 買進、漲 Y% 賣出 |
+| `--days` | 125 | 回測最近幾個交易日 |
+| `--buy-pct` | 100 | 每次買進佔當下總資產 (現金 + 持股市值) 的 %,現金不足則買到用完 |
+| `--sell-pct` | 100 | 每次賣出佔當下持股的 % |
+| `--fill` | close | `close` 當日收盤成交、`next_open` 隔日開盤成交 |
+| `--grid` | 1 2 3 4 5 6 | 掃描 X、Y 時使用的數值 |
+| `--refresh` | | 重新下載股價 (否則使用 `data/` 快取) |
+
 - 股票清單與手續費 (0.1425%)、證交稅 (0.3%) 在 `backtest.py` 開頭設定。
-- `results/grid_*.csv`: 各檔在每組 X/Y 的報酬;`results/trades_*.csv`: 指定 X/Y 的逐筆交易。
+- `results/grid_*.csv`: 各檔在每組 X/Y 的報酬;`results/trades_*.csv`: 指定 X/Y 的逐筆成交。檔名含參數。
