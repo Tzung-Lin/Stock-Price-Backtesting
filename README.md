@@ -15,6 +15,7 @@ python compare.py                                 # 各策略與大盤比較 (12
 python world.py                                   # 臺美日韓港中德印大型股比較
 python smallcap.py                                # 依 2023-11-17 當時市值分組,比較大型股與小型股
 python walkforward.py --end 2026-12-23            # 樣本外驗證:前 2 年選參數,下一年驗證
+python momentum.py --end 2026-12-23               # 相對強弱策略:每月買進近期最強的股票,同樣做樣本外驗證
 python -m unittest                                # 測試
 ```
 

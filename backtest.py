@@ -15,6 +15,7 @@
 import argparse
 import json
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -65,17 +66,27 @@ def fetch(code, days, keep_no_volume=False):
 
 
 def fill_from_twse(df, code):
-    """Yahoo 的 0050 偶有缺漏,以證交所收盤價補上 (還原係數沿用前一日)。"""
+    """Yahoo 的 0050 偶有缺漏,以證交所收盤價補上最近 3 個有缺漏的月份 (還原係數沿用前一日)。
+
+    更早的缺漏留給 benchmark() 沿用前一日;證交所拒絕時也一樣。
+    """
     gaps = df.index[df["raw_close"].isna()]
     factor = (df["close"] / df["raw_close"]).ffill()
-    for month in sorted({d.strftime("%Y%m01") for d in gaps}):
-        rows = get_json("https://www.twse.com.tw/exchangeReport/STOCK_DAY"
-                        f"?response=json&date={month}&stockNo={code}").get("data", [])
+    for month in sorted({d.strftime("%Y%m01") for d in gaps})[-3:]:
+        try:
+            rows = get_json("https://www.twse.com.tw/exchangeReport/STOCK_DAY"
+                            f"?response=json&date={month}&stockNo={code}").get("data", [])
+        except (urllib.error.HTTPError, ValueError):
+            print(f"** 證交所未提供 {code} {month[:6]} 的價格,缺漏日沿用前一日")
+            break
         for row in rows:
             y, m, d = map(int, row[0].split("/"))
             date = pd.Timestamp(y + 1911, m, d)
             if date in gaps and row[6] != "--":
                 price = float(row[6].replace(",", ""))
+                before = df["raw_close"].loc[:date].dropna()
+                if len(before) and abs(price / before.iloc[-1] - 1) > 0.2:
+                    continue  # Yahoo 價格已還原分割,證交所沒有,不可混用
                 df.loc[date, ["open", "raw_close", "close"]] = (
                     float(row[3].replace(",", "")) * factor[date], price, price * factor[date])
         time.sleep(1)
