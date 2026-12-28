@@ -148,6 +148,8 @@ def simulate(df, x, y, fill="next_open", buy_pct=100, sell_pct=100, trail=None,
     trend = df["close"] > df["ma"] if "ma" in df else pd.Series(True, index=df.index)
     equity, fills = [], []
     eps = 1e-9
+    # Yahoo 還原價每次下載有約 1e-7 的誤差;剛好碰到門檻時須視為觸發,否則結果會隨下載而變
+    tol = 1e-5
 
     def execute(side, date, price):
         nonlocal cash, shares, cost
@@ -176,9 +178,9 @@ def simulate(df, x, y, fill="next_open", buy_pct=100, sell_pct=100, trail=None,
                 pending = None
         prev = c
         peak = max(peak, c) if shares > eps else 0.0
-        exit_now = c <= peak * (1 - trail / 100) + eps if trail else chg >= y - eps
+        exit_now = c <= peak * (1 - trail / 100) * (1 + tol) if trail else chg >= y - tol * 100
         side = ("sell" if shares > eps and exit_now
-                else "buy" if cash > eps and up and chg <= -x + eps else None)
+                else "buy" if cash > eps and up and chg <= -x + tol * 100 else None)
         if pending:
             pass  # 等著賣出,不看新訊號
         elif side == "sell" and fill == "close" and limit and chg <= -limit:

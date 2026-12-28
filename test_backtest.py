@@ -85,6 +85,11 @@ class T(unittest.TestCase):
         self.assertEqual(len(simulate(up, 3, 3)[1]), 1)
         self.assertEqual(simulate(down, 3, 3)[1], [])
 
+    def test_threshold_tolerates_price_noise(self):
+        for noise in (1 - 3e-7, 1 + 3e-7):  # 剛好跌 3%、剛好從高點回落 10%
+            _, fl = simulate(frame([100, 97 * noise, 100, 90 * noise]), 3, 3, trail=10)
+            self.assertEqual([f["side"] for f in fl], ["buy", "sell"])
+
     def test_slippage(self):
         _, fl = simulate(frame([100, 97, 100.5]), 3, 3, slip=1)
         self.assertAlmostEqual(fl[0]["price"], 97 * 1.01)
