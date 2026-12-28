@@ -36,6 +36,18 @@ class T(unittest.TestCase):
         eq, _ = m.run(*args, np.array([1, 2, 3]), lambda t: [0] if t == 0 else [1], slip=0)
         self.assertAlmostEqual(eq[-1], 1 / (1 + FEE) * (1 - FEE - TAX) / (1 + FEE))
 
+    def test_daily_market_filter_goes_to_cash_and_back(self):
+        args = prepare([[10], [10], [11], [10.5], [10], [10.5]], start="2026-02-02")
+        risk = np.array([True, True, False, True, True, True])  # 第 2 列收盤轉弱,第 3 列轉強
+        eq, _ = m.run(*args, np.arange(1, 6), lambda t: [0], slip=0, risk=risk, daily=True)
+        self.assertAlmostEqual(eq[-1], 1.05 / (1 + FEE) * (1 - FEE - TAX) / (1 + FEE) * 1.05)
+
+    def test_monthly_market_filter_waits_for_month_start(self):
+        args = prepare([[10], [10], [9.8], [9.5]])
+        risk = np.array([True, False, False, False])
+        eq, _ = m.run(*args, np.arange(1, 4), lambda t: [0], slip=0, risk=risk)
+        self.assertAlmostEqual(eq[-1], 0.98 / (1 + FEE) * (1 - FEE - TAX))
+
     def test_scores_use_only_past(self):
         c = pd.DataFrame({"a": np.arange(1.0, 101)})
         s = m.scores(c, 1, 1)

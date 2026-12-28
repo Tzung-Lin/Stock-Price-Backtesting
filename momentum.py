@@ -49,25 +49,29 @@ def scores(closes, lookback, skip):
     return (filled.shift(skip * MONTH) / filled.shift((lookback + skip) * MONTH) - 1).to_numpy()
 
 
-def run(opens, closes, filled, days, pick, slip, rebalance=True):
-    """days: 連續交易日的列號;pick(t) 回傳依 t 日收盤資料選出的欄位。回傳每日權益與換手率。"""
+def run(opens, closes, filled, days, pick, slip, rebalance=True, risk=None, daily=False, dead=None, tax=TAX):
+    """risk[t] 為 t 日收盤時大盤是否偏強,偏弱則次日起抱現金;daily 為每天檢查,否則只在每月換股時檢查。
+    days: 連續交易日的列號;pick(t) 回傳依 t 日收盤資料選出的欄位。回傳每日權益與換手率。"""
     n = opens.shape[1]
     shares, cash, leaving, traded = np.zeros(n), 1.0, np.zeros(n, bool), 0.0
+    dead = gone if dead is None else dead
     equity = []
     month = opens_month[days]
     for i, t in enumerate(days):
         o, prev = opens[t], filled[t - 1]
         gap = (o / prev - 1) * 100  # 停牌日為 nan,不能交易
         new = i == 0 or (rebalance and month[i] != month[i - 1])
+        new = new or (daily and risk[t - 1] != risk[t - 2])
         if new:
             want = np.zeros(n, bool)
-            want[pick(t - 1)] = True
+            if risk is None or risk[t - 1]:
+                want[pick(t - 1)] = True
             leaving = (shares > 0) & ~want
-        out = leaving & ((gap > -LIMIT) | gone[t])
+        out = leaving & ((gap > -LIMIT) | dead[t])
         if out.any():
-            price = np.where(gone[t], prev, o)[out]  # 已下市者以最後收盤價出場
+            price = np.where(dead[t], prev, o)[out]  # 已下市者以最後收盤價出場
             got = (shares[out] * price).sum()
-            cash += got * (1 - slip / 100) * (1 - FEE - TAX)
+            cash += got * (1 - slip / 100) * (1 - FEE - tax)
             traded += got
             shares[out], leaving = 0.0, leaving & ~out
         if new:
@@ -109,8 +113,8 @@ def days_of(first, last):
     return np.flatnonzero((YEAR >= first) & (YEAR <= last))
 
 
-def strategy(param, cols, first, last, slip, perm=None):
-    return run(O, C, F, days_of(first, last), chooser(param, cols, perm), slip)
+def strategy(param, cols, first, last, slip, perm=None, **kw):
+    return run(O, C, F, days_of(first, last), chooser(param, cols, perm), slip, **kw)
 
 
 def hold_all(cols, first, last, slip):
@@ -136,12 +140,8 @@ def shuffle_job(seed, chosen, slip):
     return out
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--shuffles", type=int, default=200)
-    add_common(p, slip=0.2)
-    a = p.parse_args()
-
+def prepare(a):
+    """載入全部股票並分組;回傳 (setup 參數, {組別: 欄位}, 日期)。"""
     uni = pd.read_csv(HERE / "universe_20161230.csv", dtype={"code": str})
     # 2017 年初的 12+1 個月排名需要 2015 年底起的資料
     with ThreadPoolExecutor(4) as pool:
@@ -158,6 +158,16 @@ def main():
 
     groups = {"全部": cap > 0, "大型 >500億": cap > 500, "中型 50-500億": (cap > 50) & (cap <= 500), "小型 <=50億": cap <= 50}
     groups = {g: np.flatnonzero(m) for g, m in groups.items()}
+    return data, groups, dates
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--shuffles", type=int, default=200)
+    add_common(p, slip=0.2)
+    a = p.parse_args()
+
+    data, groups, dates = prepare(a)
     years = range(START.year + 1 + TRAIN, dates[-1].year + 1)
     market = {n: benchmark(load(c, 2420, a.refresh, end=a.end), dates[days_of(years[0], years[-1])[0] - 1:])
               for n, c in (("0050", ETF), ("加權指數", TAIEX))}
