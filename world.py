@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from backtest import (FEE, STOCKS, TAX, average, benchmark, buy_hold, load,
+from backtest import (add_common, limit_of, FEE, STOCKS, TAX, average, benchmark, buy_hold, load,
                       max_drawdown, simulate, window)
 from compare import exposure
 
@@ -37,13 +37,13 @@ def main():
     p.add_argument("--x", type=float, default=3)
     p.add_argument("--y", type=float, default=3)
     p.add_argument("--trail", type=float, default=15)
-    p.add_argument("--refresh", action="store_true")
+    add_common(p)
     a = p.parse_args()
 
     jobs = {c: False for m in MARKETS.values() for c in m[0]}
     jobs |= {c: True for m in MARKETS.values() for c in m[1:2]}
     with ThreadPoolExecutor(4) as pool:
-        raw = dict(zip(jobs, pool.map(lambda c: load(c, max(a.days), a.refresh, jobs[c]), jobs)))
+        raw = dict(zip(jobs, pool.map(lambda c: load(c, max(a.days), a.refresh, jobs[c], a.end), jobs)))
 
     rows = []
     for days in a.days:
@@ -55,7 +55,7 @@ def main():
             def run(x, y, trail=None):
                 curves, same, exps = [], [], []
                 for c, d in data.items():
-                    eq, fl = simulate(d, x, y, trail=trail, fee=fee, tax=tax)
+                    eq, fl = simulate(d, x, y, trail=trail, fee=fee, tax=tax, slip=a.slip, limit=limit_of(c))
                     e = exposure(d, eq, fl)
                     curves.append(eq)
                     exps.append(e)

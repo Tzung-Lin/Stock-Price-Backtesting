@@ -1,8 +1,12 @@
 import unittest
+from functools import partial
 
 import pandas as pd
 
-from backtest import FEE, TAX, average, benchmark, drop_unfinished, max_drawdown, simulate, window
+from backtest import FEE, TAX, average, benchmark, drop_unfinished, limit_of, max_drawdown, window
+from backtest import simulate as real_simulate
+
+simulate = partial(real_simulate, fill="close", slip=0)
 
 
 def frame(closes, opens=None):
@@ -19,7 +23,7 @@ class T(unittest.TestCase):
         self.assertAlmostEqual(eq.iloc[-1], 99 / 97 * (1 - FEE - TAX) / (1 + FEE))
 
     def test_next_open_fill(self):
-        _, tr = simulate(frame([100, 97, 97, 101, 102], [100, 99, 96, 98, 103]), 3, 3, "next_open")
+        _, tr = simulate(frame([100, 97, 97, 101, 102], [100, 99, 96, 98, 103]), 3, 3, fill="next_open")
         self.assertEqual([t["price"] for t in tr], [96, 103])
 
     def test_no_signal_and_open_position(self):
@@ -80,6 +84,30 @@ class T(unittest.TestCase):
         down = window(frame([130, 120, 110, 105]).drop(columns="chg"), 2, ma=3)
         self.assertEqual(len(simulate(up, 3, 3)[1]), 1)
         self.assertEqual(simulate(down, 3, 3)[1], [])
+
+    def test_slippage(self):
+        _, fl = simulate(frame([100, 97, 100.5]), 3, 3, slip=1)
+        self.assertAlmostEqual(fl[0]["price"], 97 * 1.01)
+        self.assertAlmostEqual(fl[1]["price"], 100.5 * 0.99)
+
+    def test_limit_down_delays_sell(self):
+        df = frame([100, 95, 99, 90, 88, 91], [100, 95, 95, 89.1, 87, 90])
+        run = partial(simulate, df, 3, 4, fill="next_open")
+        self.assertEqual([f["price"] for f in run()[1]][:2], [95, 89.1])
+        # 89.1 為跌停開盤,順延到隔日 87 才賣出
+        self.assertEqual([f["price"] for f in run(limit=9.5)[1]][:2], [95, 87])
+
+    def test_limit_up_cancels_buy(self):
+        df = frame([100, 95, 104.5, 105], [100, 95, 104.5, 105])
+        self.assertEqual(simulate(df, 3, 20, fill="next_open", limit=9.5)[1], [])
+
+    def test_close_limit_down_cannot_sell(self):
+        _, fl = simulate(frame([100, 95, 85.5, 85]), 5, 5, trail=5, limit=9.5)
+        self.assertEqual([f["price"] for f in fl], [95, 85])
+
+    def test_limit_of(self):
+        self.assertEqual([limit_of(c) for c in ("2330", "005930.KS", "300750.SZ", "AAPL")],
+                         [9.5, 29.5, 19.5, None])
 
     def test_drawdown(self):
         self.assertAlmostEqual(max_drawdown(pd.Series([1.0, 2.0, 1.0, 3.0])), -0.5)

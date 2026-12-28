@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from backtest import (ETF, FEE, STOCKS, TAIEX, average, benchmark, buy_hold,
+from backtest import (add_common, limit_of, ETF, FEE, STOCKS, TAIEX, average, benchmark, buy_hold,
                       load, max_drawdown, simulate, window)
 
 
@@ -24,11 +24,11 @@ def main():
     p.add_argument("--y", type=float, default=3)
     p.add_argument("--trails", type=float, nargs="+", default=[10, 15, 20])
     p.add_argument("--mas", type=int, nargs="+", default=[60, 120])
-    p.add_argument("--refresh", action="store_true")
+    add_common(p)
     a = p.parse_args()
 
     need = max(a.days) + max(a.mas)
-    raw = {c: load(c, need, a.refresh) for c in [*STOCKS, TAIEX, ETF]}
+    raw = {c: load(c, need, a.refresh, end=a.end) for c in [*STOCKS, TAIEX, ETF]}
     rows = []
     for days in a.days:
         plain = {c: window(raw[c], days) for c in STOCKS}
@@ -50,7 +50,7 @@ def main():
                 for fill in ("close", "next_open"):
                     curves, exps, same, sells = [], [], [], 0
                     for c, d in data.items():
-                        eq, fl = simulate(d, a.x, a.y, fill, trail=trail)
+                        eq, fl = simulate(d, a.x, a.y, fill, trail=trail, slip=a.slip, limit=limit_of(c))
                         e = exposure(d, eq, fl)
                         curves.append(eq)
                         exps.append(e)

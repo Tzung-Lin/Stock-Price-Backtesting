@@ -5,10 +5,12 @@
   賣出股數 = 當下持股的 sell-pct%。
 選用 --trail N: 不看 Y,改為收盤價從進場後最高收盤價回落 N% 時全部賣出 (移動停損)。
 選用 --ma N: 收盤價高於 N 日均線 (含當日) 才買進 (趨勢條件)。
+預設以訊號次日開盤價成交 (--fill close 為訊號當日收盤,實務上難以做到),並計入滑價 --slip。
+漲跌停:開盤漲停買不到就放棄;跌停賣不掉則順延到隔日開盤再賣。
 每檔股票各自獨立、起始資金相同、可買零碎股數。期末未平倉部位以收盤價計值。
 
 用法: python backtest.py [--days 125] [--x 3 --y 3] [--buy-pct 100] [--sell-pct 100]
-                         [--fill close|next_open] [--refresh]
+                         [--fill next_open|close] [--slip 0.1] [--end 2026-12-23] [--refresh]
 """
 import argparse
 import json
@@ -28,6 +30,7 @@ STOCKS = {
 TAIEX, ETF = "^TWII", "0050"  # 大盤基準:加權指數 (不含股利)、元大台灣50 (含股利)
 FEE = 0.001425  # 手續費,買賣各收一次 (未計券商折扣)
 TAX = 0.003     # 證交稅,賣出時收
+SLIP = 0.1      # 滑價 %,買貴賣便宜各一次
 DATA = Path(__file__).parent / "data"
 
 
@@ -85,17 +88,31 @@ def drop_unfinished(df, now):
     return df if final else df[df.index < today]
 
 
-def load(code, days, refresh=False, keep_no_volume=False):
-    """讀取快取;沒有快取或天數不夠時重新下載。"""
+def limit_of(code):
+    """視為漲跌停的幅度 %;略低於法定值,因漲跌停價會依升降單位取整。無限制則為 None。"""
+    if code.isdigit():
+        return 9.5
+    if code.endswith(".KS"):
+        return 29.5
+    if code.endswith((".SS", ".SZ")):
+        return 19.5 if code.startswith(("300", "688")) else 9.5
+    return None
+
+
+def load(code, days, refresh=False, keep_no_volume=False, end=None):
+    """讀取 end (含) 以前的股價;沒有快取、天數不夠或快取早於 end 時重新下載。"""
     path = DATA / f"{code}.csv"
     if not refresh and path.exists():
         df = pd.read_csv(path, index_col="date", parse_dates=True)
-        if len(df) > days:
-            return df
+        saved = pd.Timestamp(path.stat().st_mtime, unit="s").normalize()
+        current = end is None or df.index[-1] >= end or saved > end
+        if current and len(df.loc[:end]) > days:
+            return df.loc[:end]
     DATA.mkdir(exist_ok=True)
-    fetch(code, days, keep_no_volume).to_csv(path)
+    extra = max((pd.Timestamp.now() - end).days, 0) if end is not None else 0
+    fetch(code, days + extra, keep_no_volume).to_csv(path)
     time.sleep(0.5)
-    return pd.read_csv(path, index_col="date", parse_dates=True)
+    return pd.read_csv(path, index_col="date", parse_dates=True).loc[:end]
 
 
 def window(df, days, ma=0):
@@ -106,11 +123,12 @@ def window(df, days, ma=0):
     return df.iloc[1:].tail(days)
 
 
-def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100, trail=None,
-             fee=FEE, tax=TAX):
+def simulate(df, x, y, fill="next_open", buy_pct=100, sell_pct=100, trail=None,
+             fee=FEE, tax=TAX, slip=SLIP, limit=None):
     """回傳 (每日權益 Series, 成交紀錄)。起始資金為 1。
 
     df 有 ma 欄時套用趨勢條件;trail 有值時以移動停損取代漲 Y% 賣出。
+    slip 為滑價 %;limit 為視同漲跌停的幅度 % (None 表示無限制)。
     賣出紀錄的 ret 是相對平均成本的報酬,已含買賣手續費與證交稅。
     """
     cash, shares, cost, pending = 1.0, 0.0, 0.0, None  # cost: 目前持股的總成本
@@ -122,6 +140,7 @@ def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100, trail=None,
 
     def execute(side, date, price):
         nonlocal cash, shares, cost
+        price *= 1 + slip / 100 if side == "buy" else 1 - slip / 100
         if side == "buy":
             amount = min((cash + shares * price) * buy_pct / 100, cash)
             qty, ret = amount / (price * (1 + fee)), None
@@ -134,15 +153,26 @@ def simulate(df, x, y, fill="close", buy_pct=100, sell_pct=100, trail=None,
         fills.append({"date": date, "side": side, "price": price, "shares": qty,
                       "amount": amount, "ret": ret})
 
+    prev = None  # 前一日收盤
     for date, o, c, chg, up in zip(df.index, df["open"], df["close"], df["chg"], trend):
         if pending:
-            execute(pending, date, o)
-            pending = None
+            gap = (o / prev - 1) * 100
+            if limit and pending == "sell" and gap <= -limit:
+                pass  # 開盤跌停賣不掉,隔日再賣
+            else:
+                if not (limit and pending == "buy" and gap >= limit):
+                    execute(pending, date, o)
+                pending = None
+        prev = c
         peak = max(peak, c) if shares > eps else 0.0
         exit_now = c <= peak * (1 - trail / 100) + eps if trail else chg >= y - eps
         side = ("sell" if shares > eps and exit_now
                 else "buy" if cash > eps and up and chg <= -x + eps else None)
-        if side and fill == "close":
+        if pending:
+            pass  # 等著賣出,不看新訊號
+        elif side == "sell" and fill == "close" and limit and chg <= -limit:
+            pass  # 收盤跌停賣不掉
+        elif side and fill == "close":
             execute(side, date, c)
             peak = max(peak, c) if shares > eps else 0.0
         elif side:
@@ -188,10 +218,17 @@ def day_count(text):
     return v
 
 
+def add_common(p, slip=SLIP):
+    """各腳本共用的參數。"""
+    p.add_argument("--slip", type=float, default=slip, help=f"滑價 %%,買賣各一次 (預設 {slip:g})")
+    p.add_argument("--end", type=pd.Timestamp, help="資料截止日 (含),例如 2026-12-23;固定後結果可重現")
+    p.add_argument("--refresh", action="store_true", help="重新下載股價")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--fill", choices=["close", "next_open"], default="close")
+    p.add_argument("--fill", choices=["close", "next_open"], default="next_open")
     p.add_argument("--x", type=float, default=3)
     p.add_argument("--y", type=float, default=3)
     p.add_argument("--days", type=day_count, default=125, help="回測交易日數 (預設 125,約半年)")
@@ -200,15 +237,15 @@ def main():
     p.add_argument("--trail", type=percent, help="移動停損 %%,取代漲 Y%% 賣出")
     p.add_argument("--ma", type=day_count, default=0, help="收盤價高於 N 日均線才買進")
     p.add_argument("--grid", type=float, nargs="+", default=[1, 2, 3, 4, 5, 6])
-    p.add_argument("--refresh", action="store_true", help="重新下載股價")
+    add_common(p)
     a = p.parse_args()
 
-    data = {c: window(load(c, a.days + a.ma, a.refresh), a.days, a.ma) for c in STOCKS}
+    data = {c: window(load(c, a.days + a.ma, a.refresh, end=a.end), a.days, a.ma) for c in STOCKS}
     args = (a.fill, a.buy_pct, a.sell_pct, a.trail)
     ys = [a.y] if a.trail else a.grid  # 移動停損不使用 Y
-    tag = f"{a.fill}_d{a.days}_b{a.buy_pct:g}_s{a.sell_pct:g}"
+    tag = (f"e{a.end.date()}_" if a.end is not None else "") + f"{a.fill}_p{a.slip:g}_d{a.days}_b{a.buy_pct:g}_s{a.sell_pct:g}"
     tag += (f"_t{a.trail:g}" if a.trail else "") + (f"_ma{a.ma}" if a.ma else "")
-    print(f"成交方式: {a.fill}, 每次買進 {a.buy_pct:g}%, "
+    print(f"成交方式: {a.fill}, 滑價 {a.slip:g}%, 每次買進 {a.buy_pct:g}%, "
           + (f"移動停損 {a.trail:g}% 全部賣出 (不使用 Y)" if a.trail else f"每次賣出 {a.sell_pct:g}%")
           + (f", 站上 {a.ma} 日均線才買" if a.ma else ""))
     for c, d in data.items():
@@ -219,7 +256,7 @@ def main():
     for x in a.grid:
         for y in ys:
             for c, d in data.items():
-                eq, fl = simulate(d, x, y, *args)
+                eq, fl = simulate(d, x, y, *args, slip=a.slip, limit=limit_of(c))
                 sells = [f["ret"] for f in fl if f["side"] == "sell"]
                 rows.append({"X": x, "Y": y, "code": c, "ret": eq.iloc[-1] - 1,
                              "buys": len(fl) - len(sells), "sells": len(sells),
@@ -231,8 +268,8 @@ def main():
     bh = {c: buy_hold(d) for c, d in data.items()}
     bh_avg = np.mean([e.iloc[-1] - 1 for e in bh.values()])
     dates = average(bh.values()).index
-    market = {"加權指數 (不含股利)": benchmark(load(TAIEX, a.days, a.refresh), dates),
-              "0050 (含股利)": benchmark(load(ETF, a.days, a.refresh), dates, FEE)}
+    market = {"加權指數 (不含股利)": benchmark(load(TAIEX, a.days, a.refresh, end=a.end), dates),
+              "0050 (含股利)": benchmark(load(ETF, a.days, a.refresh, end=a.end), dates, FEE)}
     print(f"\n各檔平均報酬 % (列=X 跌幅, 欄=Y 漲幅);買進持有 = {bh_avg:.2%}")
     print((grid.pivot_table(index="X", columns="Y", values="ret") * 100).round(2).to_string())
     print("\n賣出總筆數")
@@ -241,7 +278,7 @@ def main():
     avg = grid.groupby(["X", "Y"])["ret"].mean()
     detail, trades, curves = [], [], []
     for c, d in data.items():
-        eq, fl = simulate(d, a.x, a.y, *args)
+        eq, fl = simulate(d, a.x, a.y, *args, slip=a.slip, limit=limit_of(c))
         sells = [f["ret"] for f in fl if f["side"] == "sell"]
         curves.append(eq)
         trades += [{"code": c, **f} for f in fl]
