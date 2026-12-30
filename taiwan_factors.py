@@ -33,7 +33,7 @@ def ranks(score, member):
 def build(end):
     lists = pd.read_csv(HERE / "large_caps.csv", dtype={"code": str}, parse_dates=["since"])
     codes = sorted(set(lists.code))
-    raw = {c: pd.read_csv(DATA / "long" / f"{c}.csv", index_col="date", parse_dates=True).loc[:end] for c in codes}
+    raw = {c: pd.read_csv(DATA / "tw2007" / f"{c}.csv", index_col="date", parse_dates=True).loc[:end] for c in codes}
     opens, closes = m.build_panel(raw)
     dates = closes.index
     member = np.zeros(closes.shape, bool)
@@ -101,6 +101,20 @@ def thirds(curves, years):
     return np.array(out)
 
 
+def yearly_reset(name, days, slip):
+    """每年第一個交易日全部重新均分 (上年底賣出、重新買入的成本照計);另回傳平均年換手。"""
+    level, out, turns = 1.0, [], []
+    for year in np.unique(m.YEAR[days]):
+        part = days[m.YEAR[days] == year]
+        c, turn = curve(name, part, slip)
+        c = c.copy()
+        c[-1] *= (1 - slip / 100) * (1 - m.FEE - m.TAX)
+        out.append(level * c)
+        level *= c[-1]
+        turns.append(turn * 245 / len(part))
+    return np.concatenate(out), np.mean(turns)
+
+
 def luck(seed, days, slip):
     c = {n: curve(n, days, slip, seed)[0] for n in NAMES}
     c["三者各1/3"] = thirds([c[n] for n in NAMES[:3]], m.YEAR[days])
@@ -123,10 +137,12 @@ def main():
     print(f"{dates[days[0]].date()} ~ {dates[-1].date()};池內平均 {inside[days].sum(1).mean():.0f} 檔,"
           f"三項分數齊全 {np.mean([(~np.isnan(m.SC['綜合排名'][t])).sum() for t in days]):.0f} 檔")
     curves, turns = {}, {}
-    span = len(days) / 245
     for name in [*NAMES, "價值(改用本益比)", "同池等權"]:
-        curves[name], turn = curve(name, days, a.slip)
-        turns[name] = turn / span
+        curves[name] = curve(name, days, a.slip)[0]
+    resets = {}
+    for name in NAMES:
+        resets[name], turns[name] = yearly_reset(name, days, a.slip)
+        curves[f"{name} 每年均分"] = resets[name]
     curves["三者各1/3"] = thirds([curves[n] for n in NAMES[:3]], m.YEAR[days])
     quarter = {n: curve(n, days, a.slip, every=3)[0] for n in NAMES}
     curves["三者各1/3 每季換股"] = thirds([quarter[n] for n in NAMES[:3]], m.YEAR[days])
@@ -144,13 +160,17 @@ def main():
         row |= {"最大回撤": drawdown(eq), "滾動5年勝率": rolling_wins(eq, market, 5), "滾動10年勝率": rolling_wins(eq, market, 10),
                 "滑價0.5%": cagr(pd.Series(dear[name], index=eq.index)) if name in dear else np.nan,
                 "贏過亂選": (sims[name] < c[-1]).mean() if name in sims else np.nan, "年換手": turns.get(name, np.nan)}
+        if name != "加權報酬指數":
+            each = lambda s: s.groupby(s.index.year).last().pipe(lambda v: v / v.shift(fill_value=1.0) - 1)
+            gap = each(eq) - each(market)
+            row["超額t值"] = gap.mean() / gap.std() * len(gap) ** 0.5
         rows.append(row)
         level = eq.groupby(eq.index.year).last()
         yearly[name] = level / level.shift(fill_value=1.0) - 1
     t, y = pd.DataFrame(rows), pd.DataFrame(yearly)
     t.to_csv(HERE / "results" / "taiwan_factors.csv", index=False)
     y.to_csv(HERE / "results" / "taiwan_factors_years.csv", index_label="year")
-    pct = [c for c in t.columns[1:] if c != "年換手"]
+    pct = [c for c in t.columns[1:] if c not in ("年換手", "超額t值")]
     t[pct] = (t[pct] * 100).round(1)
     print(t.round(1).to_string(index=False, na_rep="-"))
     print((y[["動能", "價值", "品質", "三者各1/3", "綜合排名", "同池等權", "加權報酬指數"]] * 100).round(1).to_string())

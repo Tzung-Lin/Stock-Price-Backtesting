@@ -19,13 +19,13 @@ LISTS = {"2008-12-31": "universe_20081231.csv", "2016-12-30": "universe_20161230
 API = "https://api.finmindtrade.com/api/v4/data?dataset={}&data_id={}&start_date=2005-01-01"
 
 
-def prices(code):
+def prices(code, folder="long", days=4300):
     """2008 年起的日線;已知抓不到者 (多為下市) 留空檔,不再重試。"""
-    path = DATA / "long" / f"{code}.csv"
+    path = DATA / folder / f"{code}.csv"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            fetch(code, 4300).to_csv(path)
+            fetch(code, days).to_csv(path)
             time.sleep(0.4)
         except urllib.error.HTTPError as error:
             if error.code != 404:
@@ -69,6 +69,8 @@ def main():
     lists.round(1).to_csv(HERE / "large_caps.csv", index=False)
     finmind("TaiwanStockTotalReturnIndex", "TAIEX", DATA / "per" / "TAIEX_TR.csv")
     codes = sorted(set(lists.code))
+    with ThreadPoolExecutor(4) as pool:  # 2009-03 的 12 個月動能需要 2008-02 以前的股價
+        list(pool.map(lambda c: prices(c, "tw2007", 4900), codes))
     for i, code in enumerate(codes, 1):
         finmind("TaiwanStockPER", code, DATA / "per" / f"{code}.csv")
         if i % 20 == 0:
