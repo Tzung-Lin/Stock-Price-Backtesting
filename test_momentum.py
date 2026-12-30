@@ -54,10 +54,10 @@ class T(unittest.TestCase):
         self.assertAlmostEqual(s[60, 0], c.a[39] / c.a[18] - 1)
 
     def test_clean_capital_reduction(self):
-        d = pd.DataFrame({"open": [10, 20, 21], "close": [10, 20, 22]}, dtype=float)
+        d = pd.DataFrame({"open": [10, 20, 21], "close": [10, 20, 22]}, index=pd.date_range("2026-01-01", periods=3), dtype=float)
         o, c = m.clean(d)
         self.assertEqual(c.round(6).tolist(), [10, 10, 11])
-        self.assertAlmostEqual(o[2], 10.5)
+        self.assertAlmostEqual(o.iloc[2], 10.5)
 
 
 if __name__ == "__main__":

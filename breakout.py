@@ -49,7 +49,7 @@ def run(rule, cols, days, slip, slots=None, perm=None, free=False):
     equity, used, sold = [], [], 0.0
     for t in days:
         o, prev, dead = o_all[t], f_all[t - 1], m.gone[t, cols]
-        gap = (o / prev - 1) * 100  # 停牌為 nan,不能交易
+        gap = (o / prev - 1) * 100 * m.scale[t]  # 停牌為 nan,不能交易
         held = shares > 0
         selling = held & (selling | leave[t - 1, src] | dead)
         out = selling & ((gap > -m.LIMIT) | dead)

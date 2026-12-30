@@ -29,10 +29,13 @@ def label(p):
     return f"{p[0]}月{'略1' if p[1] else ''} 前{p[2]:.0%}"
 
 
+WIDER = pd.Timestamp("2015-06-01")  # 臺股漲跌幅上限由 7% 放寬為 10%
+
+
 def clean(df):
-    """單日變動超過 10.6% 不可能是真實漲跌 (多為減資未還原),視為當日平盤並往後接續。"""
+    """單日變動超過漲跌幅上限 (10%,2015-06 前 7%) 不可能是真實漲跌 (多為減資未還原),視為當日平盤並往後接續。"""
     ratio = df["close"] / df["close"].shift()
-    fix = (1 / ratio).where((ratio - 1).abs() > 0.106, 1.0).cumprod()
+    fix = (1 / ratio).where((ratio - 1).abs() > np.where(df.index < WIDER, 0.075, 0.106), 1.0).cumprod()
     return df["open"] * fix, df["close"] * fix
 
 
@@ -59,7 +62,7 @@ def run(opens, closes, filled, days, pick, slip, rebalance=True, risk=None, dail
     month = opens_month[days]
     for i, t in enumerate(days):
         o, prev = opens[t], filled[t - 1]
-        gap = (o / prev - 1) * 100  # 停牌日為 nan,不能交易
+        gap = (o / prev - 1) * 100 * scale[t]  # 停牌日為 nan,不能交易
         new = i == 0 or (rebalance and month[i] != month[i - 1])
         new = new or (daily and risk[t - 1] != risk[t - 2])
         if new:
@@ -87,9 +90,10 @@ def run(opens, closes, filled, days, pick, slip, rebalance=True, risk=None, dail
 
 def setup(*data):
     """子程序共用的矩陣。"""
-    global O, C, F, SC, opens_month, gone, YEAR
+    global O, C, F, SC, opens_month, gone, YEAR, scale
     O, C, dates, SC = data
     F = pd.DataFrame(C).ffill().to_numpy()
+    scale = np.where(dates < WIDER, 10 / 7, 1.0)  # 換算成 10% 制的幅度
     opens_month, YEAR = dates.month.to_numpy(), dates.year.to_numpy()
     seen = ~np.isnan(C)
     lastday = len(C) - 1 - seen[::-1].argmax(axis=0)

@@ -18,6 +18,10 @@ python walkforward.py --end 2026-12-23            # 樣本外驗證:前 2 年選
 python momentum.py --end 2026-12-23               # 相對強弱策略:每月買進近期最強的股票,同樣做樣本外驗證
 python momentum_cash.py --end 2026-12-23          # 相對強弱 + 大盤跌破均線抱現金,0050 套用同規則對照
 python breakout.py --end 2026-12-23               # 突破 20 日新高、跌破 10 日新低賣出
+python longterm.py --end 2026-12-23               # 10 國指數數十年:進出場規則 vs 買進持有
+python taiwan_long.py --end 2026-12-23            # 臺股個股 2009 年起,用 2008 年底名單
+python etfs.py --end 2026-12-23                   # 實際的策略型 ETF vs 大盤 ETF
+python factors.py                                 # 學術資料 (美國 1926 起、日歐亞 1990 起) 的選股策略
 python allocation.py --end 2026-12-23             # 0050 + 現金的不同比例、定期定額
 python -m unittest                                # 測試
 ```
