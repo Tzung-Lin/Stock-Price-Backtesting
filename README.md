@@ -17,6 +17,7 @@ python smallcap.py                                # 依 2023-11-17 當時市值�
 python walkforward.py --end 2026-12-23            # 樣本外驗證:前 2 年選參數,下一年驗證
 python momentum.py --end 2026-12-23               # 相對強弱策略:每月買進近期最強的股票,同樣做樣本外驗證
 python momentum_cash.py --end 2026-12-23          # 相對強弱 + 大盤跌破均線抱現金,0050 套用同規則對照
+python breakout.py --end 2026-12-23               # 突破 20 日新高、跌破 10 日新低賣出
 python allocation.py --end 2026-12-23             # 0050 + 現金的不同比例、定期定額
 python -m unittest                                # 測試
 ```
