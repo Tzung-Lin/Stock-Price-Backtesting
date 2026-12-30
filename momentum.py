@@ -52,18 +52,19 @@ def scores(closes, lookback, skip):
     return (filled.shift(skip * MONTH) / filled.shift((lookback + skip) * MONTH) - 1).to_numpy()
 
 
-def run(opens, closes, filled, days, pick, slip, rebalance=True, risk=None, daily=False, dead=None, tax=TAX):
+def run(opens, closes, filled, days, pick, slip, rebalance=True, risk=None, daily=False, dead=None, tax=TAX, every=1):
     """risk[t] 為 t 日收盤時大盤是否偏強,偏弱則次日起抱現金;daily 為每天檢查,否則只在每月換股時檢查。
     days: 連續交易日的列號;pick(t) 回傳依 t 日收盤資料選出的欄位。回傳每日權益與換手率。"""
     n = opens.shape[1]
     shares, cash, leaving, traded = np.zeros(n), 1.0, np.zeros(n, bool), 0.0
+    # every: 每幾個月換股一次 (1 = 每月,3 = 每季首月)
     dead = gone if dead is None else dead
     equity = []
     month = opens_month[days]
     for i, t in enumerate(days):
         o, prev = opens[t], filled[t - 1]
         gap = (o / prev - 1) * 100 * scale[t]  # 停牌日為 nan,不能交易
-        new = i == 0 or (rebalance and month[i] != month[i - 1])
+        new = i == 0 or (rebalance and month[i] != month[i - 1] and (month[i] - 1) % every == 0)
         new = new or (daily and risk[t - 1] != risk[t - 2])
         if new:
             want = np.zeros(n, bool)
